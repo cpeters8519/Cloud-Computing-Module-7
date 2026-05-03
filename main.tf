@@ -248,110 +248,25 @@ resource "aws_main_route_table_association" "a" {
 
 ##############################################################################
 
-
-
-resource "aws_iam_instance_profile" "coursera_profile" {
-
-  name = "coursera_profile"
-
-  role = aws_iam_role.role.name
-
+# 1. The Role itself with the Trust Policy for Lambda
+resource "aws_iam_role" "iam_for_lambda" {
+  name               = "iam_for_lambda"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = {
+        Service = "lambda.amazonaws.com"
+      }
+    }]
+  })
 }
 
-resource "aws_instance" "backend" {
-
-  ami                    = var.imageid
-
-  instance_type          = var.instance-type
-
-  key_name               = var.key-name
-
-  subnet_id              = aws_subnet.private[0].id
-
-  vpc_security_group_ids = [aws_security_group.allow_http.id]
-
-
-
-  # Use the NAME of the profile resource
-
-  iam_instance_profile = aws_iam_instance_profile.coursera_profile.name
-
-
-
-  # Add this line to prevent the Race Condition
-
-  depends_on = [aws_iam_instance_profile.coursera_profile]
-
-
-
-  user_data = filebase64("./install-env.sh")
-
-
-
-  tags = {
-
-    Name = var.tag-name
-
-    Type = "backend"
-
-  }
-
-}
-
-
-
-# Trust policy - allows EC2 to assume this role
-
-data "aws_iam_policy_document" "assume_role" {
-
-  statement {
-
-    effect = "Allow"
-
-
-
-    principals {
-      type        = "Service"
-      identifiers = ["ec2.amazonaws.com"]
-    }
-
-
-
-    actions = ["sts:AssumeRole"]
-
-  }
-
-}
-
-
-
-# IAM
-
-resource "aws_iam_role" "role" {
-
-  name               = "project_role"
-
-  path               = "/"
-
-  assume_role_policy = data.aws_iam_policy_document.assume_role.json
-
-
-
-  tags = {
-
-    Name = var.tag-name
-
-  }
-
-}
-
-
-
-# 1. S3 Full Access
-resource "aws_iam_role_policy" "s3_fullaccess_policy" {
-  name = "s3_fullaccess_policy"
-  role = aws_iam_role.role.id
-
+# 2. Attach S3 Full Access[cite: 8]
+resource "aws_iam_role_policy" "lambda_s3_policy" {
+  name = "s3_fullaccess_lambda_policy"
+  role = aws_iam_role.iam_for_lambda.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -362,41 +277,10 @@ resource "aws_iam_role_policy" "s3_fullaccess_policy" {
   })
 }
 
-# 2. SQS Full Access
-resource "aws_iam_role_policy" "sqs_fullaccess_policy" {
-  name = "sqs_fullaccess_policy"
-  role = aws_iam_role.role.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Action = ["sqs:*"]
-      Resource = "*"
-    }]
-  })
-}
-
-# 3. SNS Full Access
-resource "aws_iam_role_policy" "sns_fullaccess_policy" {
-  name = "sns_fullaccess_policy"
-  role = aws_iam_role.role.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Action   = ["sns:*"]
-      Effect   = "Allow"
-      Resource = "*"
-    }]
-  })
-}
-
-# 4. DynamoDB Full Access
-resource "aws_iam_role_policy" "dynamodb_fullaccess_policy" {
-  name = "dynamodb_fullaccess_policy"
-  role = aws_iam_role.role.id
-
+# 3. Attach DynamoDB Full Access (Required for the Autograder)[cite: 8, 17]
+resource "aws_iam_role_policy" "lambda_dynamo_policy" {
+  name = "dynamodb_fullaccess_lambda_policy"
+  role = aws_iam_role.iam_for_lambda.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -404,6 +288,39 @@ resource "aws_iam_role_policy" "dynamodb_fullaccess_policy" {
       Effect   = "Allow"
       Resource = "*"
     }]
+  })
+}
+
+# 4. Attach Logging Permissions (So you can see errors in CloudWatch)[cite: 7]
+resource "aws_iam_role_policy" "lambda_logging_policy" {
+  name = "lambda_logging_policy"
+  role = aws_iam_role.iam_for_lambda.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+      Effect   = "Allow"
+      Resource = "arn:aws:logs:*:*:*"
+    }]
+  })
+}
+
+# 5. Attach Lambda SQS and SNS Policies
+resource "aws_iam_role_policy" "lambda_sqs_policy" {
+  name = "sqs_fullaccess_lambda_policy"
+  role = aws_iam_role.iam_for_lambda.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{ Action = ["sqs:*"], Effect = "Allow", Resource = "*" }]
+  })
+}
+
+resource "aws_iam_role_policy" "lambda_sns_policy" {
+  name = "sns_fullaccess_lambda_policy"
+  role = aws_iam_role.iam_for_lambda.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{ Action = ["sns:*"], Effect = "Allow", Resource = "*" }]
   })
 }
 
@@ -464,257 +381,6 @@ data "aws_subnets" "public" {
 output "aws_subnets" {
   value = aws_subnet.private[*].id
 }
-
-
-
-##############################################################################
-
-# Launch Template
-
-# https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/launch_template
-
-##############################################################################
-
-resource "aws_launch_template" "lt" {
-
-  image_id                             = var.imageid
-
-  instance_initiated_shutdown_behavior = "terminate"
-
-  instance_type                        = var.instance-type
-
-  key_name                             = var.key-name
-
-  vpc_security_group_ids               = [aws_security_group.allow_http.id]
-
-
-
-  # IAM instance profile - grants EC2 instances permissions to use S3, RDS, SNS, SM
-
-  iam_instance_profile {
-
-    name = "coursera_profile"
-
-  }
-
-
-
-  monitoring {
-
-    enabled = false
-
-  }
-
-
-
-  tag_specifications {
-
-    resource_type = "instance"
-
-    tags = {
-
-      Name = var.tag-name
-
-    }
-
-  }
-
-
-
-  user_data = filebase64("./install-env.sh")
-
-}
-
-
-
-##############################################################################
-
-# Auto Scaling Group
-
-# https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/autoscaling_group
-
-##############################################################################
-
-resource "aws_autoscaling_group" "asg" {
-
-  name                      = var.asg-name
-
-  depends_on                = [aws_launch_template.lt]
-
-  desired_capacity          = var.desired
-
-  max_size                  = var.max
-
-  min_size                  = var.min
-
-  health_check_grace_period = 300
-
-  health_check_type         = "EC2"
-
-  target_group_arns         = [aws_lb_target_group.alb-lb-tg.arn]
-
-  vpc_zone_identifier       = [for subnet in aws_subnet.private : subnet.id]
-
-
-
-  tag {
-
-    key                 = "assessment"
-
-    value               = var.tag-name
-
-    propagate_at_launch = true
-
-  }
-
-
-
-  launch_template {
-    id      = aws_launch_template.lt.id
-    version = aws_launch_template.lt.latest_version
-  }
-
-}
-
-
-
-##############################################################################
-
-# Application Load Balancer
-
-# https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lb
-
-##############################################################################
-
-resource "aws_lb" "lb" {
-
-  depends_on         = [aws_subnet.private]
-
-  name               = var.elb-name
-
-  internal           = false
-
-  load_balancer_type = "application"
-
-  security_groups    = [aws_security_group.allow_http.id]
-
-  subnets            = [for subnet in aws_subnet.private : subnet.id]
-
-
-
-  enable_deletion_protection = false
-
-
-
-  tags = {
-
-    Name = var.tag-name
-
-  }
-
-}
-
-
-
-output "url" {
-
-  value = aws_lb.lb.dns_name
-
-}
-
-
-
-##############################################################################
-
-# ASG Attachment to ALB
-
-# https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/autoscaling_attachment
-
-##############################################################################
-
-resource "aws_autoscaling_attachment" "example" {
-
-  depends_on             = [aws_lb.lb]
-
-  autoscaling_group_name = aws_autoscaling_group.asg.id
-
-  lb_target_group_arn    = aws_lb_target_group.alb-lb-tg.arn
-
-}
-
-
-
-output "alb-lb-tg-arn" {
-
-  value = aws_lb_target_group.alb-lb-tg.arn
-
-}
-
-
-
-output "alb-lb-tg-id" {
-
-  value = aws_lb_target_group.alb-lb-tg.id
-
-}
-
-
-
-##############################################################################
-
-# Target Group
-
-# https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lb_target_group
-
-##############################################################################
-
-resource "aws_lb_target_group" "alb-lb-tg" {
-
-  depends_on  = [aws_lb.lb]
-
-  name        = var.tg-name
-
-  target_type = "instance"
-
-  port        = 80
-
-  protocol    = "HTTP"
-
-  vpc_id      = data.aws_vpc.project.id
-
-}
-
-
-
-##############################################################################
-
-# ALB Listener
-
-# https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lb_listener
-
-##############################################################################
-
-resource "aws_lb_listener" "front_end" {
-
-  load_balancer_arn = aws_lb.lb.arn
-
-  port              = "80"
-
-  protocol          = "HTTP"
-
-
-
-  default_action {
-
-    type             = "forward"
-
-    target_group_arn = aws_lb_target_group.alb-lb-tg.arn
-
-  }
-
-}
-
-
 
 ##############################################################################
 
@@ -963,4 +629,41 @@ resource "aws_dynamodb_table_item" "insert-sample-record" {
   "Status": {"N": "0"}
 }
 ITEM
+}
+
+# The Lambda Function
+resource "aws_lambda_function" "func" {
+  filename      = "lambda_function.zip" 
+  function_name = "process_s3_upload"
+  role          = aws_iam_role.iam_for_lambda.arn
+  handler       = "lambda_function.lambda_handler"
+  runtime       = "python3.10" # Critical for autograder[cite: 8]
+
+  environment {
+    variables = {
+      TABLE_NAME      = var.dynamodb-name
+      FINISHED_BUCKET = var.finished-s3-bucket
+    }
+  }
+}
+
+# Permission for S3 to wake up Lambda
+resource "aws_lambda_permission" "allow_bucket" {
+  statement_id  = "AllowExecutionFromS3Bucket"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.func.function_name
+  principal     = "s3.amazonaws.com"
+  source_arn    = aws_s3_bucket.raw-bucket.arn
+}
+
+# The Trigger: link the Raw Bucket to the Lambda
+resource "aws_s3_bucket_notification" "bucket_notification" {
+  bucket = aws_s3_bucket.raw-bucket.id
+
+  lambda_function {
+    lambda_function_arn = aws_lambda_function.func.arn
+    events              = ["s3:ObjectCreated:*"]
+  }
+
+  depends_on = [aws_lambda_permission.allow_bucket]
 }
